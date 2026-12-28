@@ -546,25 +546,25 @@ CREATE TABLE order_review (
     PRIMARY KEY (id)
 ) 
 -- 2. Create the BEFORE INSERT validation trigger
+DROP TRIGGER IF EXISTS trg_order_review_check;
+
 DELIMITER $$
-create TRIGGER trg_order_review_check
-BEFORE INSERT on order_review
+CREATE TRIGGER trg_order_review_check
+BEFORE INSERT ON order_review
 FOR EACH ROW
 BEGIN
-IF NOT EXISTS (
-	SELECT 1 
-	FROM orders o 
-	WHERE o.id = NEW.order_id AND o.customer_id = NEW.customer_id
-) THEN
-	SIGNAL SQLSTATE '45000' 
-	SET MESSAGE_TEXT = 'Customer did not place this order, not allowed to review it';
-END IF;
-END ;
-$$
-
-insert into order_review(rating, review_text, customer_id, order_id) VALUES (5.0, 'Fast delivery!', 1, 1);
-insert into order_review(rating, review_text, customer_id, order_id) VALUES (1.0, 'Fake review', 999, 1);
-
+    IF NOT EXISTS (
+        SELECT 1
+        FROM orders o
+        WHERE o.id = NEW.order_id
+          AND o.customer_id = NEW.customer_id
+          AND o.order_status = 'DELIVERED'
+    ) THEN
+        SIGNAL SQLSTATE '45000'
+        SET MESSAGE_TEXT = 'Only DELIVERED orders placed by this customer can be reviewed';
+    END IF;
+END$$
+DELIMITER ;
 -- 11.CURSOR
 -- Loop through a result set one record at a time
 -- Create a procedure to display all products ordered by a customer 
@@ -675,3 +675,52 @@ DENSE_RANK() OVER (ORDER BY COALESCE(SUM(o.final_amount), 0) DESC) as spending_r
 from customer c
 left join orders o ON c.id = o.customer_id
 group by c.id, c.name;
+
+-- PROCEDURE
+DROP PROCEDURE IF EXISTS add_product;
+
+DELIMITER $$
+create procedure add_product(
+IN p_name varchar(255),
+IN p_category varchar(255),
+IN p_unit_price decimal(10,2),
+IN p_reorder_level int,
+IN p_initial_stock int,
+IN p_dark_store_id int
+)
+BEGIN
+DECLARE v_product_id INT;
+DECLARE v_batch_number VARCHAR(255);
+-- Check duplicate product
+IF EXISTS (SELECT 1 FROM product WHERE name = p_name) THEN
+	SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Product already exists';
+END IF;
+-- Check valid dark store
+IF NOT EXISTS (SELECT 1 FROM dark_store WHERE id = p_dark_store_id) THEN
+	SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Invalid Dark Store ID';
+END IF;
+-- Step 1: Insert into product
+INSERT INTO product (name, category, unit_price, reorder_level)
+VALUES (p_name, p_category, p_unit_price, p_reorder_level);
+SET v_product_id = LAST_INSERT_ID();
+-- Step 2: Insert initial stock batch
+IF p_initial_stock > 0 THEN
+	SET v_batch_number = CONCAT('B', v_product_id);
+	INSERT INTO stock_batch (
+batch_number,quantity_available,expiry_date,received_date,dark_store_id,product_id
+) VALUES (v_batch_number,p_initial_stock,DATE_ADD(CURDATE(), INTERVAL 30 DAY),CURDATE(),p_dark_store_id
+,v_product_id);
+END IF;
+END;
+$$
+
+CALL add_product('diarymilk', 'Dairy', 20.00, 10, 50, 1);
+SELECT * FROM product;
+SELECT * FROM stock_batch;
+
+
+
+
+
+
+
